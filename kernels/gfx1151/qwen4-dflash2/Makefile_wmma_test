@@ -1,0 +1,31 @@
+# Standalone hardware test for q4_kernels/k_gemv_q4_0_b16_wmma  (make -f Makefile_wmma_test test)
+BUILD := build_wmma_test
+
+.PHONY: all verify test clean
+all: $(BUILD)/test_q4_0_b16_wmma
+
+$(BUILD):
+	mkdir -p $@
+
+$(BUILD)/k_gemv_q4_0_b16_wmma.bin: q4_kernels/k_gemv_q4_0_b16_wmma.asm ../../../toolchain/rdna35_gfx1151.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -I q4_kernels -f bin $< -o $@
+
+$(BUILD)/kfd.o: ../kfd.asm ../kfd_consts.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-reloc-rel -w-reloc-abs -I.. -f elf64 $< -o $@
+
+$(BUILD)/test_q4_0_b16_wmma.o: test_q4_0_b16_wmma.asm ../kfd_consts.inc $(BUILD)/k_gemv_q4_0_b16_wmma.bin | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-reloc-rel -w-reloc-abs -I.. -f elf64 $< -o $@
+
+$(BUILD)/test_q4_0_b16_wmma: $(BUILD)/test_q4_0_b16_wmma.o $(BUILD)/kfd.o
+	ld -static -nostdlib -z noexecstack -o $@ $^
+
+verify: $(BUILD)/k_gemv_q4_0_b16_wmma.bin $(BUILD)/test_q4_0_b16_wmma
+	python3 ../../../toolchain/rdna.py --arch gfx1151 --skip-desc 256 $(BUILD)/k_gemv_q4_0_b16_wmma.bin | tail -n 1
+
+test: all
+	python3 test_q4_0_b16_wmma.py --gen
+	./$(BUILD)/test_q4_0_b16_wmma
+	python3 test_q4_0_b16_wmma.py --check
+
+clean:
+	rm -rf $(BUILD)

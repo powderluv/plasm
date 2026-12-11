@@ -13,7 +13,10 @@ import sys
 import tempfile
 
 
-def wrap_amdgpu_elf(code: bytes, sym_name: str = "kernel") -> bytes:
+EF_MACH = {"gfx1201": 0x4E, "gfx1151": 0x4A}
+
+
+def wrap_amdgpu_elf(code: bytes, sym_name: str = "kernel", arch: str = "gfx1201") -> bytes:
     """Build a minimal ELF64 EM_AMDGPU relocatable object containing .text."""
     shstrtab = b"\x00.text\x00.shstrtab\x00.symtab\x00.strtab\x00"
     strtab = b"\x00" + sym_name.encode() + b"\x00"
@@ -37,7 +40,7 @@ def wrap_amdgpu_elf(code: bytes, sym_name: str = "kernel") -> bytes:
         224,        # EM_AMDGPU
         1,          # EV_CURRENT
         0, 0, sh_off,
-        0x4E,       # EF_AMDGPU_MACH_AMDGCN_GFX1201
+        EF_MACH[arch],  # EF_AMDGPU_MACH_AMDGCN_GFX1201 = 0x4E, GFX1151 = 0x4A
         ehdr_sz, 0, 0, 64, 5, 2,
     )
     shdrs = b"".join([
@@ -55,7 +58,7 @@ def verify_bin(path: Path, objdump: str, arch: str, skip_desc: int) -> int:
     code = raw[skip_desc:]
     assert len(code) > 0 and len(code) % 4 == 0, f"bad code length {len(code)}"
     with tempfile.NamedTemporaryFile(suffix=".o", delete=False) as tf:
-        tf.write(wrap_amdgpu_elf(code, path.stem))
+        tf.write(wrap_amdgpu_elf(code, path.stem, arch))
         tmp = Path(tf.name)
     try:
         out = subprocess.check_output([objdump, "-d", f"--mcpu={arch}", str(tmp)], text=True)

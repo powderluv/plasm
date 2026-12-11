@@ -1,0 +1,87 @@
+BUILD := build_e2e
+
+Q4_KERNELS := k_gemv_q8 k_gemv_f32 k_gemv_bf16 k_gemv_q5k k_moe_q4k k_moe_q5k k_moe_q6k k_moe_iq4xs \
+              k_hc_norm k_hc_pre_mix k_hc_combine k_ple_gate k_ple_conv_add \
+              k_conv4_silu k_delta128 k_qk_norm_rope k_gqa_gate \
+              k_moe_router k_swiglu k_scale_silu k_add_shexp \
+              k_argmax_s1 k_argmax_s2 k_zero_f32 k_init_hc k_quant_q8_1 \
+              k_copy_f32 k_gemv_q8_b4 k_delta128_b4 k_conv4_silu_b4 k_gemv_q4_0 k_hc_comb_norm \
+              k_moe_gu_q4k k_moe_gu_q5k k_moe_gu_iq4xs k_gemv_q4_0_b4 k_moe_dedup_b4 \
+              k_moe_dn_q5k k_moe_dn_q6k k_moe_dedup_b6 \
+              k_moe_gu_q4k_b128 k_delta128_b4_fast k_gdn_norm_gate_q8 \
+              k_lmhead_q4_0_b4_r128 k_argmax_partials \
+              k_moe_gu_q5k_b128 k_moe_gu_iq4xs_b128 k_moe_dn_q5k_b128 k_moe_dn_q6k_b128 \
+              k_gemv_q4_0_b4_fast k_gemv_q8_b4_fast \
+              k_gemv_q4_0_b8 k_gemv_q8_b8 k_gemv_f32_b8 k_gemv_bf16_b8 \
+              k_conv4_silu_b8 k_delta128_b8_fast k_moe_dedup_b8 \
+              k_moe_dn_q5k_b8 k_moe_dn_q6k_b8 k_lmhead_q4_0_b8_r128 k_gemv_q4_0_b8_fast \
+              k_moe_gu_q4k_b8_sr k_moe_gu_q5k_b8_sr k_moe_gu_iq4xs_b8_sr k_gqa_gate_fast \
+              k_gemv_q8_b8_fast k_gemv_q8_b8_k256 k_gemv_q8_b8_k8192 \
+              k_moe_router_fast k_shexp_gu_q4_0_b8 k_ple_conv_add_b8 \
+              k_gemv_bf16_b8_fast k_gemv_q4_0_b8_k512 k_hc_up_mix_b8 k_router_dedup_b8
+
+DF_KERNELS := k_df_quant_q8_1 k_df_swiglu k_df_rmsnorm k_df_dyn_conv \
+              k_df_qk_norm_rope k_df_causal_gqa k_df_gemv_q8_b8 k_df_gemv_q4_0_b8 \
+              k_df_topk16_s1 k_df_topk16_s2
+
+Q4_BINS := $(patsubst %,$(BUILD)/%.bin,$(Q4_KERNELS))
+DF_BINS := $(patsubst %,$(BUILD)/%.bin,$(DF_KERNELS))
+ALL_BINS := $(Q4_BINS) $(DF_BINS)
+
+.PHONY: all cpu verify clean
+
+all: $(BUILD)/qwen4_dflash2_kfd
+
+cpu: $(BUILD)/qwen4_dflash2_kfd_cpu
+
+$(BUILD):
+	mkdir -p $@
+
+$(Q4_BINS): $(BUILD)/%.bin: q4_kernels/%.asm ../../../toolchain/rdna35_gfx1151.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -I q4_kernels -f bin $< -o $@
+
+$(DF_BINS): $(BUILD)/%.bin: kernels/%.asm ../../../toolchain/rdna35_gfx1151.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -I kernels -f bin $< -o $@
+
+$(BUILD)/kfd.o: ../kfd.asm ../kfd_consts.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-reloc-rel -w-reloc-abs -I.. -f elf64 $< -o $@
+
+$(BUILD)/gguf_qwen4.o: gguf_qwen4.asm qwen4_consts.inc ../kfd_consts.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -I.. -I. -f elf64 $< -o $@
+
+$(BUILD)/tokenizer_qwen4.o: tokenizer_qwen4.asm ../kfd_consts.inc | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -I.. -I. -f elf64 $< -o $@
+
+ifneq ($(CPU_DRAFTER_OBJ),)
+MAIN_NASM_DEFS := -DMTP_K=3 -DWITH_CPU_DRAFTER
+EXTRA_LINK_OBJS := $(CPU_DRAFTER_OBJ)
+else
+MAIN_NASM_DEFS := -DMTP_K=3
+EXTRA_LINK_OBJS :=
+endif
+
+$(BUILD)/dflash2_main.o: dflash2_main.asm qwen4_consts.inc ../kfd_consts.inc ../model_paths.inc $(ALL_BINS) | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs $(MAIN_NASM_DEFS) -I.. -I. -f elf64 $< -o $@
+
+$(BUILD)/qwen4_dflash2_kfd: $(BUILD)/dflash2_main.o $(BUILD)/gguf_qwen4.o $(BUILD)/tokenizer_qwen4.o $(BUILD)/kfd.o $(EXTRA_LINK_OBJS)
+	ld -static -nostdlib -z noexecstack -o $@ $^
+
+$(BUILD)/dflash2_main_cpu.o: dflash2_main.asm qwen4_consts.inc ../kfd_consts.inc ../model_paths.inc $(ALL_BINS) | $(BUILD)
+	nasm $(NASMDEFS) -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -DMTP_K=3 -DWITH_CPU_DRAFTER -I.. -I. -f elf64 $< -o $@
+
+$(BUILD)/dflash2_main_crt.o: $(BUILD)/dflash2_main_cpu.o
+	objcopy --redefine-sym _start=dflash2_asm_start $< $@
+
+$(BUILD)/qwen4_dflash2_kfd_cpu: $(BUILD)/dflash2_main_crt.o $(BUILD)/gguf_qwen4.o $(BUILD)/tokenizer_qwen4.o $(BUILD)/kfd.o
+	$(MAKE) -C cpu_drafter
+	gcc -no-pie -pthread -z noexecstack -o $@ $^ cpu_drafter/df_crt_entry.o cpu_drafter/libdflash2_cpu.a -lm
+
+verify: $(ALL_BINS) $(BUILD)/qwen4_dflash2_kfd
+	@for k in $(Q4_KERNELS) $(DF_KERNELS); do \
+		python3 ../../../toolchain/rdna.py --arch gfx1151 --skip-desc 256 $(BUILD)/$$k.bin | tail -n 1 || exit 1; \
+	done
+	! readelf -lW $(BUILD)/qwen4_dflash2_kfd | grep -q INTERP
+	readelf -lW $(BUILD)/qwen4_dflash2_kfd | grep GNU_STACK
+
+clean:
+	rm -rf $(BUILD)

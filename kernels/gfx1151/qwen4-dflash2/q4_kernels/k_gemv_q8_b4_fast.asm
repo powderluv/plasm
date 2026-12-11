@@ -1,0 +1,191 @@
+; ============================================================================
+; qwen4/kernels/k_gemv_q8_b4_fast.asm - RDNA3.5 (gfx1151) 2-Wave b128 B=4 Q8_0
+; block_x = 64 (2 Wave32s): 64 lanes x 1 Q8_0 block (32 elems) = 2048 elems/iter!
+;   - ZERO K-loop for K=2048 (ssm_beta_alpha)
+;   - Only 4 iters for K=8192 (HC down_inject, 4x fewer iters vs k_gemv_q8_b4!)
+;   - global_load_b128 for weights & Q8_1 activations, 48 VGPRs (max occupancy!)
+;   - 32 bytes LDS (1 barrier at end to combine Wave 0 + Wave 1)
+;
+; Kernarg (48B, identical to k_gemv_q8_b4.asm):
+;   +0x00: u64 y_base, +0x08: u64 W_q8_0, +0x10: u64 x_q8_1_base
+;   +0x18: u32 M, +0x1C: u32 K (K%2048==0), +0x20: u32 y_stride, +0x24: u32 x_stride
+; Launch: block_x = 64, grid_x = M * 64, lds_bytes = 32
+; ============================================================================
+bits 64
+%include "../../../../toolchain/rdna35_gfx1151.inc"
+
+RDNA4_KERNEL_DESC 256, 48, 32, 48, 0, 0x80
+times (256 - 64) db 0
+
+; Compute 32-elem Q8_0 x Q8_1 dot for 1 token:
+;   v14 = d_w, v16..v19 = qw_lo, v20..v23 = qw_hi
+;   %1 = acc_v, %2 = dx_v, %3 = qxlo_base (4 regs), %4 = qxhi_base (4 regs)
+%macro Q8_B128_2W_TOK 4
+    R4_V_DOT4_I32_I8     44, R_VSRC(16), R_VSRC(%3 + 0), R_IMM(0)
+    R4_V_DOT4_I32_I8     44, R_VSRC(17), R_VSRC(%3 + 1), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(18), R_VSRC(%3 + 2), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(19), R_VSRC(%3 + 3), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(20), R_VSRC(%4 + 0), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(21), R_VSRC(%4 + 1), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(22), R_VSRC(%4 + 2), R_VSRC(44)
+    R4_V_DOT4_I32_I8     44, R_VSRC(23), R_VSRC(%4 + 3), R_VSRC(44)
+    R4_V_CVT_F32_I32_E32 44, R_VSRC(44)
+    R4_V_MUL_F32_E32     45, R_VSRC(14), %2
+    R4_V_FMAC_F32_E32    %1, R_VSRC(45), 44
+%endmacro
+
+    R4_S_MOV_B32         2, S_TTMP9                 ; s2 = row
+    R4_S_LOAD_B256       4, 0, 0                    ; s[4:5]=y, s[6:7]=W, s[8:9]=x0, s10=M, s11=K
+    R4_S_LOAD_B64        24, 0, 32                  ; s24=y_stride, s25=x_stride
+    R4_S_WAIT_KMCNT      0
+
+    ; W_ptr += row * (K / 32) * 34
+    R4_S_LSHR_B32        12, 11, R_IMM(5)
+    R4_S_MUL_I32         13, 12, R_IMM(34)
+    R4_S_MUL_I32         14, 2, 13
+    R4_S_ADD_CO_U32      6, 6, 14
+    R4_S_ADD_CO_CI_U32   7, 7, R_IMM(0)
+
+    ; n_iters = K >> 11 (1 for K=2048, 4 for K=8192)
+    R4_S_LSHR_B32        12, 11, R_IMM(11)
+
+    ; Token 1, 2, 3 x pointers
+    R4_S_ADD_CO_U32      18, 8, 25
+    R4_S_ADD_CO_CI_U32   19, 9, R_IMM(0)
+    R4_S_ADD_CO_U32      20, 18, 25
+    R4_S_ADD_CO_CI_U32   21, 19, R_IMM(0)
+    R4_S_ADD_CO_U32      22, 20, 25
+    R4_S_ADD_CO_CI_U32   23, 21, R_IMM(0)
+
+    R4_S_MOV_B32         15, R_IMM(0)               ; iter = 0
+    R4_S_MOV_B32_LIT     16, 2176                   ; 64 * 34 bytes/iter for W
+    R4_S_MOV_B32_LIT     17, 2560                   ; 64 * 40 bytes/iter for x
+
+    R4_V_MOV_B32_E32     1, R_IMM(0)
+    R4_V_MOV_B32_E32     2, R_IMM(0)
+    R4_V_MOV_B32_E32     4, R_IMM(0)
+    R4_V_MOV_B32_E32     5, R_IMM(0)
+
+    ; Each lane tid (0..63) owns 1 Q8_0 block (34B) & 1 Q8_1 block (40B)
+    R4_V_MUL_LO_U32      10, R_VSRC(0), R_IMM(40)   ; v10 = tid * 40
+    R4_V_MUL_LO_U32      12, R_VSRC(0), R_IMM(34)   ; v12 = tid * 34
+
+.blk_loop:
+    ; Load W + Token 0 + Token 1
+    R4_GLOBAL_LOAD_U16   14, 12, 6, 0               ; d_w
+    R4_GLOBAL_LOAD_B128  16, 12, 6, 2               ; qw_lo[0..3]
+    R4_GLOBAL_LOAD_B128  20, 12, 6, 18              ; qw_hi[0..3]
+    R4_GLOBAL_LOAD_B32   24, 10, 8, 0               ; dx0
+    R4_GLOBAL_LOAD_B128  26, 10, 8, 8               ; qx0_lo
+    R4_GLOBAL_LOAD_B128  30, 10, 8, 24              ; qx0_hi
+    R4_GLOBAL_LOAD_B32   34, 10, 18, 0              ; dx1
+    R4_GLOBAL_LOAD_B128  36, 10, 18, 8              ; qx1_lo
+    R4_GLOBAL_LOAD_B128  40, 10, 18, 24             ; qx1_hi
+    R4_S_WAIT_LOADCNT    0
+
+    R4_V_CVT_F32_F16_E32 14, R_VSRC(14)
+
+    ; Compute Token 0, then issue Token 2 loads while computing Token 1!
+    Q8_B128_2W_TOK       1, 24, 26, 30
+    R4_GLOBAL_LOAD_B32   24, 10, 20, 0              ; dx2
+    R4_GLOBAL_LOAD_B128  26, 10, 20, 8              ; qx2_lo
+    R4_GLOBAL_LOAD_B128  30, 10, 20, 24             ; qx2_hi
+
+    Q8_B128_2W_TOK       2, 34, 36, 40
+    R4_GLOBAL_LOAD_B32   34, 10, 22, 0              ; dx3
+    R4_GLOBAL_LOAD_B128  36, 10, 22, 8              ; qx3_lo
+    R4_GLOBAL_LOAD_B128  40, 10, 22, 24             ; qx3_hi
+    R4_S_WAIT_LOADCNT    0
+
+    Q8_B128_2W_TOK       4, 24, 26, 30
+    Q8_B128_2W_TOK       5, 34, 36, 40
+
+    R4_S_ADD_CO_U32      15, 15, R_IMM(1)
+    R4_S_CMP_LT_U32      15, 12
+    R4_S_CBRANCH_SCC0    .reduce
+
+    R4_S_ADD_CO_U32      6, 6, 16
+    R4_S_ADD_CO_CI_U32   7, 7, R_IMM(0)
+    R4_S_ADD_CO_U32      8, 8, 17
+    R4_S_ADD_CO_CI_U32   9, 9, R_IMM(0)
+    R4_S_ADD_CO_U32      18, 18, 17
+    R4_S_ADD_CO_CI_U32   19, 19, R_IMM(0)
+    R4_S_ADD_CO_U32      20, 20, 17
+    R4_S_ADD_CO_CI_U32   21, 21, R_IMM(0)
+    R4_S_ADD_CO_U32      22, 22, 17
+    R4_S_ADD_CO_CI_U32   23, 23, R_IMM(0)
+    R4_S_BRANCH          .blk_loop
+
+.reduce:
+    ; Interleaved Wave32 DPP reduction for all 4 tokens
+    R4_V_ADD_F32_DPP     1, 1, 1, 0x00B1
+    R4_V_ADD_F32_DPP     2, 2, 2, 0x00B1
+    R4_V_ADD_F32_DPP     4, 4, 4, 0x00B1
+    R4_V_ADD_F32_DPP     5, 5, 5, 0x00B1
+    R4_V_ADD_F32_DPP     1, 1, 1, 0x004E
+    R4_V_ADD_F32_DPP     2, 2, 2, 0x004E
+    R4_V_ADD_F32_DPP     4, 4, 4, 0x004E
+    R4_V_ADD_F32_DPP     5, 5, 5, 0x004E
+    R4_V_ADD_F32_DPP     1, 1, 1, 0x0164
+    R4_V_ADD_F32_DPP     2, 2, 2, 0x0164
+    R4_V_ADD_F32_DPP     4, 4, 4, 0x0164
+    R4_V_ADD_F32_DPP     5, 5, 5, 0x0164
+    R4_V_ADD_F32_DPP     1, 1, 1, 0x0168
+    R4_V_ADD_F32_DPP     2, 2, 2, 0x0168
+    R4_V_ADD_F32_DPP     4, 4, 4, 0x0168
+    R4_V_ADD_F32_DPP     5, 5, 5, 0x0168
+    R4_V_MOV_B32_E32     10, R_IMM(64)
+    R4_DS_BPERMUTE_B32   11, 10, 1
+    R4_DS_BPERMUTE_B32   12, 10, 2
+    R4_DS_BPERMUTE_B32   13, 10, 4
+    R4_DS_BPERMUTE_B32   14, 10, 5
+    R4_S_WAIT_DSCNT      0
+    R4_V_ADD_F32_E32     1, R_VSRC(1), 11
+    R4_V_ADD_F32_E32     2, R_VSRC(2), 12
+    R4_V_ADD_F32_E32     4, R_VSRC(4), 13
+    R4_V_ADD_F32_E32     5, R_VSRC(5), 14
+
+    ; Wave 1 lane 0 (tid == 32) writes 4 sums to LDS[0..12]
+    R4_V_CMP_EQ_U32_E32  R_IMM(32), 0
+    R4_S_AND_SAVEEXEC_B32 14, S_VCC_LO
+    R4_S_CBRANCH_EXECZ   .skip_w1
+    R4_V_MOV_B32_E32     10, R_IMM(0)
+    R4_DS_STORE_B32      10, 1, 0
+    R4_DS_STORE_B32      10, 2, 4
+    R4_DS_STORE_B32      10, 4, 8
+    R4_DS_STORE_B32      10, 5, 12
+    R4_S_WAIT_DSCNT      0
+.skip_w1:
+    R4_S_MOV_B32         S_EXEC_LO, 14
+    R4_S_BARRIER
+
+    ; Wave 0 lane 0 (tid == 0) reads LDS[0..12], adds, and stores y[0..3, row]
+    R4_V_CMP_EQ_U32_E32  R_IMM(0), 0
+    R4_S_AND_SAVEEXEC_B32 14, S_VCC_LO
+    R4_S_CBRANCH_EXECZ   .done
+    R4_V_MOV_B32_E32     10, R_IMM(0)
+    R4_DS_LOAD_B32       11, 10, 0
+    R4_DS_LOAD_B32       12, 10, 4
+    R4_DS_LOAD_B32       13, 10, 8
+    R4_DS_LOAD_B32       14, 10, 12
+    R4_S_WAIT_DSCNT      0
+    R4_V_ADD_F32_E32     1, R_VSRC(1), 11
+    R4_V_ADD_F32_E32     2, R_VSRC(2), 12
+    R4_V_ADD_F32_E32     4, R_VSRC(4), 13
+    R4_V_ADD_F32_E32     5, R_VSRC(5), 14
+
+    R4_S_LSHL_B32        17, 2, R_IMM(2)
+    R4_S_ADD_CO_U32      4, 4, 17
+    R4_S_ADD_CO_CI_U32   5, 5, R_IMM(0)
+    R4_GLOBAL_STORE_B32  10, 1, 4, 0
+    R4_S_ADD_CO_U32      4, 4, 24
+    R4_S_ADD_CO_CI_U32   5, 5, R_IMM(0)
+    R4_GLOBAL_STORE_B32  10, 2, 4, 0
+    R4_S_ADD_CO_U32      4, 4, 24
+    R4_S_ADD_CO_CI_U32   5, 5, R_IMM(0)
+    R4_GLOBAL_STORE_B32  10, 4, 4, 0
+    R4_S_ADD_CO_U32      4, 4, 24
+    R4_S_ADD_CO_CI_U32   5, 5, R_IMM(0)
+    R4_GLOBAL_STORE_B32  10, 5, 4, 0
+.done:
+    R4_S_ENDPGM
