@@ -1,0 +1,13 @@
+# k_qsa_score + k_qsa_topk: gpu_test_select <blob_dir> <dump> <nv> <nrows> <tie_mode>   (check_select.py)
+gpu_test_select check_select.py sel_nv300_b1 300 1 0
+gpu_test_select check_select.py sel_nv513_b4 513 4 0
+gpu_test_select check_select.py sel_nv700_b1 700 1 0
+gpu_test_select check_select.py sel_nv700_b4_tie 700 4 1
+gpu_test_select check_select.py sel_nv1500_b6 1500 6 0
+gpu_test_select check_select.py sel_nv1500_b4_tie 1500 4 1
+gpu_test_select check_select.py sel_nv4096_b1 4096 1 0
+gpu_test_select check_select.py sel_nv4096_b4 4096 4 0
+gpu_test_select check_select.py sel_nv4096_b6_tie 4096 6 1
+gpu_test_select check_select.py sel_nv32768_b1 32768 1 0
+gpu_test_select check_select.py sel_nv32768_b4 32768 4 0
+gpu_test_select check_select.py sel_nv32768_b6_tie 32768 6 1

@@ -1,0 +1,18 @@
+# k_qsa_attn + k_qsa_combine: <bin> <checker> <case> <r0> <nrows> [seed]
+gpu_test_attn check_attn.py attn_r0_b1 0 1
+gpu_test_attn check_attn.py attn_r1_b1 1 1
+gpu_test_attn check_attn.py attn_r63_b1 63 1
+gpu_test_attn check_attn.py attn_r64_b1 64 1
+gpu_test_attn check_attn.py attn_r1000_b1 1000 1
+gpu_test_attn check_attn.py attn_r2047_b1 2047 1
+gpu_test_attn check_attn.py attn_r2050_b1 2050 1
+gpu_test_attn check_attn.py attn_r2051_b1 2051 1
+gpu_test_attn check_attn.py attn_r2052_b1 2052 1
+gpu_test_attn check_attn.py attn_r4095_b1 4095 1
+gpu_test_attn check_attn.py attn_r16383_b1 16383 1
+gpu_test_attn check_attn.py attn_r131071_b1 131071 1
+gpu_test_attn check_attn.py attn_r60_b4 60 4
+gpu_test_attn check_attn.py attn_r2048_b4 2048 4 2
+gpu_test_attn check_attn.py attn_r4093_b6 4093 6 3
+gpu_test_attn check_attn.py attn_r16380_b4 16380 4 4
+gpu_test_attn check_attn.py attn_r131066_b6 131066 6 5

@@ -1,0 +1,36 @@
+# k_qsa_qk_rope + k_qsa_iprep (gpu_test_rope.c, check_rope.py): <binary> <checker> <case> <p0> <nrows> [trig]
+gpu_test_rope check_rope.py rope_p0_n1 0 1
+gpu_test_rope check_rope.py rope_p0_n4 0 4
+gpu_test_rope check_rope.py rope_p0_n6 0 6
+gpu_test_rope check_rope.py rope_p0_n8 0 8
+gpu_test_rope check_rope.py rope_p1_n1 1 1
+gpu_test_rope check_rope.py rope_p1_n4 1 4
+gpu_test_rope check_rope.py rope_p1_n6 1 6
+gpu_test_rope check_rope.py rope_p1_n8 1 8
+gpu_test_rope check_rope.py rope_p2_n1 2 1
+gpu_test_rope check_rope.py rope_p2_n4 2 4
+gpu_test_rope check_rope.py rope_p2_n6 2 6
+gpu_test_rope check_rope.py rope_p2_n8 2 8
+gpu_test_rope check_rope.py rope_p3_n1 3 1
+gpu_test_rope check_rope.py rope_p3_n4 3 4
+gpu_test_rope check_rope.py rope_p3_n6 3 6
+gpu_test_rope check_rope.py rope_p3_n8 3 8
+gpu_test_rope check_rope.py rope_p2045_n1 2045 1
+gpu_test_rope check_rope.py rope_p2045_n4 2045 4
+gpu_test_rope check_rope.py rope_p2045_n6 2045 6
+gpu_test_rope check_rope.py rope_p2045_n8 2045 8
+gpu_test_rope check_rope.py rope_p16381_n1 16381 1
+gpu_test_rope check_rope.py rope_p16381_n4 16381 4
+gpu_test_rope check_rope.py rope_p16381_n6 16381 6
+gpu_test_rope check_rope.py rope_p16381_n8 16381 8
+gpu_test_rope check_rope.py rope_p131069_n1 131069 1
+gpu_test_rope check_rope.py rope_p131069_n4 131069 4
+gpu_test_rope check_rope.py rope_p131069_n6 131069 6
+gpu_test_rope check_rope.py rope_p131069_n8 131069 8
+gpu_test_rope check_rope.py rope_p1048570_n1 1048570 1
+gpu_test_rope check_rope.py rope_p1048570_n4 1048570 4
+gpu_test_rope check_rope.py rope_p1048570_n6 1048570 6
+gpu_test_rope check_rope.py rope_p1048570_n8 1048570 8
+gpu_test_rope check_rope.py rope_trig_p0 0 8 trig
+gpu_test_rope check_rope.py rope_trig_p16381 16381 8 trig
+gpu_test_rope check_rope.py rope_trig_p1048570 1048570 8 trig
