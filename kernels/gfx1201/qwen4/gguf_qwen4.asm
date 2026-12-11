@@ -15,6 +15,9 @@ default rel
 
 %include "../kfd_consts.inc"
 %include "qwen4_consts.inc"
+%ifdef QSA_CTX
+%include "qwen4_ctx.inc"
+%endif
 
 extern kfd_alloc
 extern kfd_print_str
@@ -95,6 +98,13 @@ s_ffn_shinp:    db '.ffn_gate_inp_shexp.weight',0
 s_ffn_shg:      db '.ffn_gate_shexp.weight',0
 s_ffn_shu:      db '.ffn_up_shexp.weight',0
 s_ffn_shd:      db '.ffn_down_shexp.weight',0
+%ifdef QSA_CTX
+; QSA indexer (full-attention layers and blk.40)
+s_idx_qp:       db '.indexer.q_proj.weight',0
+s_idx_kp:       db '.indexer.k_proj.weight',0
+s_idx_qn:       db '.indexer.q_norm.weight',0
+s_idx_kn:       db '.indexer.k_norm.weight',0
+%endif
 
 m_uploading:    db 'QWEN4-KFD: uploading 21.7 GiB weights to Navi 48 VRAM...',10,0
 m_uploaded:     db 'QWEN4-KFD: VRAM upload complete! Shard 2 Engram (11.5 GiB) mmap-ed in host RAM.',10,0
@@ -677,6 +687,10 @@ qwen4_load_models:
     RESOLVE_BLK s_attn_o,    Q4Layer.attn_out
     RESOLVE_BLK s_attn_qn,   Q4Layer.attn_q_norm
     RESOLVE_BLK s_attn_kn,   Q4Layer.attn_k_norm
+%ifdef QSA_CTX
+    RESOLVE_BLK s_idx_qn,    Q4Layer.idx_q_norm
+    RESOLVE_BLK s_idx_kn,    Q4Layer.idx_k_norm
+%endif
 
 .do_moe:
     RESOLVE_BLK s_ffn_ginp,  Q4Layer.ffn_gate_inp
@@ -848,6 +862,36 @@ qwen4_load_models:
     cmp r13d,(Q4_N_LAYER + 1)
     jb .rtr_lp
 
+%ifdef QSA_CTX
+    ; 8. QSA indexer projections (BF16, kept as stored): one [640 x 2048] buffer per attention layer,
+    ;    index_q_proj rows 0..511 then index_k_proj rows 512..639, so one GEMV launch reads both (27.5 MiB).
+    mov rdi,(QSA_CTX_LAYERS * QSA_IDX_ROWS * Q4_N_EMBD * 2)
+    mov rsi,KFD_ALLOC_VRAM_PUBLIC
+    call kfd_alloc
+    test rax,rax
+    jz .bad_vram
+    mov r14,rax                 ; dst bump pointer
+    xor r13d,r13d               ; il = 0..40
+    lea rbx,[g_layers]
+.idx_lp:
+    cmp dword [rbx+Q4Layer.is_full_attn],0
+    je .idx_next
+    mov [rbx+Q4Layer.idx_qk],r14
+    mov edi,r13d
+    lea rsi,[s_idx_qp]
+    mov edx,(QSA_IDX_HEADS * QSA_IDX_DIM)
+    call idx_copy_bf16
+    mov edi,r13d
+    lea rsi,[s_idx_kp]
+    mov edx,QSA_IDX_DIM
+    call idx_copy_bf16
+.idx_next:
+    add rbx,Q4Layer_size
+    inc r13d
+    cmp r13d,(Q4_N_LAYER + 1)
+    jb .idx_lp
+%endif
+
     xor eax,eax
     pop r15
     pop r14
@@ -862,6 +906,38 @@ qwen4_load_models:
 .bad_vram:
     mov rdi,0xDEAD0004
     jmp gg_fatal
+
+%ifdef QSA_CTX
+; ============================================================================
+; idx_copy_bf16(edi = layer, rsi = suffix, edx = rows; r14 = dst) -> r14 += rows * 4096
+; Copies blk.<layer><suffix> (BF16 [2048 x rows], checked) from the shard 1 mmap to r14 unchanged.
+; Preserves rbx, r12, r13, r15. A wrong type or shape fatals with 0xDEAD0005.
+; ============================================================================
+idx_copy_bf16:
+    push rdx
+    call build_blk_name
+    call gg_find_tensor_req
+    pop rdx
+    cmp dword [rax+GGTensor.type],GGML_TYPE_BF16
+    jne .bad_idx
+    cmp dword [rax+GGTensor.k],Q4_N_EMBD
+    jne .bad_idx
+    cmp dword [rax+GGTensor.n],edx
+    jne .bad_idx
+    cmp dword [rax+GGTensor.experts],1
+    jne .bad_idx
+    mov rsi,[rax+GGTensor.offset]
+    add rsi,[s1_data]
+    mov rdi,r14
+    mov ecx,edx
+    shl rcx,9                   ; rows * 4096 B / 8
+    rep movsq
+    mov r14,rdi
+    ret
+.bad_idx:
+    mov rdi,0xDEAD0005
+    jmp gg_fatal
+%endif
 
 ; ============================================================================
 ; repack_q8_to_q4(rsi = src_q8_0, rdi = dst_q4_0, rcx = n_blocks)
