@@ -1,0 +1,5 @@
+qwen4-unlisted	qwen4/kernels/k_moe_dn_q5k_r4.asm
+qwen4-unlisted	qwen4/kernels/k_moe_dn_q6k_r4.asm
+qwen4-unlisted	qwen4/kernels/k_moe_gu_iq4xs_r4.asm
+qwen4-unlisted	qwen4/kernels/k_moe_gu_q4k_r4.asm
+qwen4-unlisted	qwen4/kernels/k_moe_gu_q5k_r4.asm
