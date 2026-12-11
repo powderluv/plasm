@@ -33,7 +33,7 @@ $(BUILD)/kfd.o: ../kfd.asm ../kfd_consts.inc | $(BUILD)
 $(BUILD)/gguf_qwen4.o: gguf_qwen4.asm qwen4_consts.inc ../kfd_consts.inc | $(BUILD)
 	nasm -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -I.. -I. -f elf64 $< -o $@
 
-$(BUILD)/tokenizer_qwen4.o: tokenizer_qwen4.asm ../kfd_consts.inc | $(BUILD)
+$(BUILD)/tokenizer_qwen4.o: tokenizer_qwen4.asm qwen4_consts.inc ../kfd_consts.inc | $(BUILD)
 	nasm -Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -I.. -I. -f elf64 $< -o $@
 
 $(BUILD)/main.o: main.asm qwen4_consts.inc ../kfd_consts.inc ../model_paths.inc $(KERNEL_BINS) | $(BUILD)

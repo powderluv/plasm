@@ -1,0 +1,4 @@
+qwen4	qwen4/kernels/k_gemv_q4_0_b6.asm
+qwen4	qwen4/kernels/k_gemv_q8_b6.asm
+qwen4	qwen4/kernels/k_conv4_silu_b6.asm
+qwen4	qwen4/kernels/k_delta128_b6.asm

@@ -1,0 +1,86 @@
+#!/bin/bash
+# shim/engines/build_qwen4.sh - build Plasm's qwen4 /dev/kfd engine (and its unit test) for gfx1151:
+# the kernels/gfx1201/qwen4 engine sources built with -DQSA_CTX + the host shim (shim/host) + kernels from
+# the ISA translator (shim/isa) and the gfx1151 kernels in kernels/gfx1151/qwen4ctx.
+# Linux x86-64, CPU only (nasm, GNU ld): nothing here opens /dev/kfd.
+#
+# Layout it creates (nasm resolves "../kfd_consts.inc" and "build/k_*.bin" from the cwd, as Plasm's
+# Makefile does):  $B/kfd_consts.inc (shim)   $B/model_paths.inc   $B/qwen4/*.asm   $B/qwen4/build/*
+# The model is found at run time as in the gfx1201 build: --model-dir <dir> or PLASM_MODEL_DIR=<dir>, where
+# <dir> holds qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-0000{1,2}-of-00002.gguf (kernels/gfx1201/model_paths.inc).
+set -euo pipefail
+PORT="${PORT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+WORK="${WORK:-$PORT/shim/build}"
+B="${B:-$WORK/engine}"
+NASM="${NASM:-nasm}"
+KBIN="${KBIN:-$WORK/isa/bin}"                    # gfx1151 kernel blobs from shim/isa/build_kernels.sh
+KBIN_QSA="${KBIN_QSA:-$PORT/kernels/gfx1151/qwen4ctx/build}"  # QSA blobs from kernels/gfx1151/qwen4ctx/build_qsa.sh
+MAX_SEQ="${MAX_SEQ:-16384}"                      # Q4_MAX_SEQ (context positions; multiple of 1024)
+QSA_LEGACY="${QSA_LEGACY:-0}"                    # 1: Plasm's dense attention kernels (contexts <= 2048 only; A/B)
+PLACEHOLDER="${PLACEHOLDER:-0}"                  # 1: zero-filled blobs for missing kernels (link check only, never run)
+MTP_K="${MTP_K:-3}"
+PRINT_IDS="${PRINT_IDS:-0}"                      # 1: print [token id] before each piece (parity build)
+SERVE="${SERVE:-0}"                              # 1: serve build (one request on stdin, ids on stdout)
+PF="${PF:-0}"                                    # 1: chunked prefill (prefill_qwen4.asm, kernels/gfx1151/qwen4ctx)
+PF_C="${PF_C:-512}"                              # prefill rows per chunk
+PF_KBIN="${PF_KBIN:-$PORT/kernels/gfx1151/qwen4ctx/build-prefill}"  # pf_*.bin from kernels/gfx1151/qwen4ctx/build_prefill.sh
+PF_GEMM_KBIN="${PF_GEMM_KBIN:-$PORT/kernels/gfx1151/qwen4ctx/pf_gemm/build/bin}"  # pf_gemm_*.bin (pf_gemm/build_pf.sh)
+PF_GEMV="${PF_GEMV:-0}"                          # 1: Plasm's one-row GEMV kernels instead of the pf_gemm GEMMs (A/B, PF_C any)
+rm -rf "$B/qwen4"; mkdir -p "$B/qwen4/build"
+cp "$PORT/shim/host/kfd_consts.inc" "$B/kfd_consts.inc"
+cp "$PORT/shim/host/kfd.asm" "$B/kfd.asm"
+cp "$PORT/kernels/gfx1201/model_paths.inc" "$B/model_paths.inc"
+cp "$PORT"/kernels/gfx1201/qwen4/*.asm "$PORT"/kernels/gfx1201/qwen4/*.inc "$PORT"/kernels/gfx1201/qwen4/verify_unit.py "$B/qwen4/"
+cd "$B/qwen4"
+KERNELS=$(sed -n '/^KERNELS :=/,/^KERNEL_BINS/p' "$PORT/kernels/gfx1201/qwen4/Makefile" | grep -o 'k_[a-z0-9_]*')
+QSA_KERNELS="k_qsa_qk_rope k_qsa_iprep k_qsa_score k_qsa_topk k_qsa_attn k_qsa_combine"
+for k in $KERNELS $QSA_KERNELS; do
+  src="$KBIN/$k.bin"; case "$k" in k_qsa_*) src="$KBIN_QSA/$k.bin" ;; esac
+  if [ -f "$src" ]; then cp "$src" build/
+  elif [ "$PLACEHOLDER" = 1 ]; then head -c 512 /dev/zero > "build/$k.bin"; echo "placeholder $k.bin" >&2
+  else echo "missing gfx1151 kernel $src" >&2; exit 1; fi
+done
+if [ "$PF" = 1 ]; then
+  for k in pf_gdn_scan pf_conv_c pf_misc_ple_gate pf_misc_ple_conv pf_misc_attn_dense pf_misc_rowdot pf_misc_mtp_pack pf_misc_rowcopy; do
+    [ -f "$PF_KBIN/$k.bin" ] || { echo "missing prefill kernel $k.bin in $PF_KBIN (run build_prefill.sh)" >&2; exit 1; }
+    cp "$PF_KBIN/$k.bin" build/
+  done
+  if [ "$PF_GEMV" != 1 ]; then
+    cp "$PORT/kernels/gfx1151/qwen4ctx/pf_gemm/pf_abi.inc" .
+    for k in gdn_in qsa_in out hc_dn hc_up shexp_gu shexp_dn bf16_router bf16_ple bf16_indexer moe_group \
+             moe_gu_q4k moe_gu_q5k moe_gu_iq4xs moe_dn_q5k moe_dn_q6k mtp_eh mtp_hc_dn mtp_hc_up mtp_qsa_in; do
+      f="pf_gemm_${k}_c$PF_C.bin"
+      [ -f "$PF_GEMM_KBIN/$f" ] || { echo "missing pf_gemm kernel $f in $PF_GEMM_KBIN (run pf_gemm/build_pf.sh; PF_C 128|256|512)" >&2; exit 1; }
+      cp "$PF_GEMM_KBIN/$f" build/
+    done
+    [ -f "$PF_GEMM_KBIN/pf_gemm_moe_combine.bin" ] || { echo "missing pf_gemm kernel pf_gemm_moe_combine.bin" >&2; exit 1; }
+    cp "$PF_GEMM_KBIN/pf_gemm_moe_combine.bin" build/
+  fi
+fi
+W="-Wall -Werror -w-unknown-warning -w-reloc-rel -w-reloc-abs -DQSA_CTX -DQ4_MAX_SEQ=$MAX_SEQ"
+"$NASM" -Wall -Werror -w-reloc-rel -w-reloc-abs -I.. -f elf64 ../kfd.asm -o build/kfd.o
+"$NASM" $W -I.. -I. -f elf64 gguf_qwen4.asm -o build/gguf_qwen4.o
+DEFS=()
+[ "$PRINT_IDS" = 1 ] && DEFS+=(-DPRINT_IDS)
+SDEFS=()
+[ "$SERVE" = 1 ] && SDEFS+=(-DSERVE_STDIN)
+[ "$QSA_LEGACY" = 1 ] && SDEFS+=(-DQSA_LEGACY_DENSE)
+"$NASM" $W "${DEFS[@]}" -I.. -I. -f elf64 tokenizer_qwen4.asm -o build/tokenizer_qwen4.o
+PDEFS=()
+PF_OBJ=()
+if [ "$PF" = 1 ]; then
+  PDEFS+=(-DPF_CHUNK "-DPF_C=$PF_C")
+  [ "$PF_GEMV" = 1 ] && PDEFS+=(-DPF_GEMV_FALLBACK)
+  PDEFS+=(-DPF_QSA)                               # K/V + indexer keys go through the context store (qwen4_ctx.inc)
+  "$NASM" $W -DMTP_K=$MTP_K "${PDEFS[@]}" -I.. -I. -f elf64 prefill_qwen4.asm -o build/prefill_qwen4.o
+  PF_OBJ+=(build/prefill_qwen4.o)
+fi
+"$NASM" $W -DMTP_K=$MTP_K "${DEFS[@]}" "${SDEFS[@]}" "${PDEFS[@]}" -I.. -I. -f elf64 main.asm -o build/main.o
+ld -static -nostdlib -z noexecstack -o build/qwen4_kfd build/main.o build/gguf_qwen4.o build/tokenizer_qwen4.o build/kfd.o "${PF_OBJ[@]}"
+# Plasm's own unit test (test_unit.asm + verify_unit.py oracle)
+"$NASM" $W -I.. -I. -f elf64 test_unit.asm -o build/test_unit.o
+ld -static -nostdlib -z noexecstack -o build/test_unit build/test_unit.o build/kfd.o
+if readelf -lW build/qwen4_kfd | grep -q INTERP; then echo "not static" >&2; exit 1; fi
+sha256sum build/qwen4_kfd build/test_unit
+[ "$PLACEHOLDER" = 1 ] && echo "LINK CHECK ONLY: placeholder blobs, do not run" >&2
+echo BUILD OK "$B/qwen4/build" "Q4_MAX_SEQ=$MAX_SEQ"

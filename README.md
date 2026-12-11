@@ -61,6 +61,8 @@ plasm/
 │   ├── qwen4-exl3/             # EXL3 QTIP 4-bit trellis engine (8 native RDNA4 kernels)
 │   ├── dense/                  # Dense Qwen3-0.6B /dev/kfd engine
 │   └── dflash-fp4/             # FP4 cosine evaluation tools
+├── kernels/gfx1151/qwen4ctx/   # Strix Halo (RDNA 3.5): QSA long-context, chunked-prefill & WMMA GEMM kernels
+├── shim/                       # Strix Halo port: KFD/PM4 host shim, gfx12 -> gfx11.5 kernel translator, serve front
 └── docs/                       # Architecture, performance charts & Self-Evolution RFC
 ```
 
@@ -87,6 +89,10 @@ cd kernels/gfx1201/qwen4-dflash2 && make -f Makefile_e2e -j all cpu verify
 # EXL3 QTIP 4-bit Trellis Engine
 cd kernels/gfx1201/qwen4-exl3 && make -f Makefile_exl3 -j all cpu verify
 ```
+
+### AMD Strix Halo (`gfx1151`, RDNA 3.5)
+The Qwen4-35B-A3B engine also runs on the Radeon 8060S iGPU, with context up to 1,048,576 tokens, chunked
+prefill and an OpenAI-style serve mode. It is a separate, opt-in build; see [shim/README.md](shim/README.md).
 
 ---
 

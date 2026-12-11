@@ -32,7 +32,22 @@
 %define Q4_N_HEAD_KV            2
 %define Q4_HEAD_DIM             256
 %define Q4_ROPE_DIM             64
+; Context positions. Default build: Plasm's dense KV cache, 2048 positions. -DQSA_CTX (gfx1151 builds,
+; shim/engines/build_qwen4.sh): QSA long-context attention over the context store of qwen4_ctx.inc, sized by
+; -DQ4_MAX_SEQ=N (a multiple of 1024 in 4096..1048576, default 16384).
+%ifdef QSA_CTX
+%ifndef Q4_MAX_SEQ
+%define Q4_MAX_SEQ              16384
+%endif
+%if (Q4_MAX_SEQ % 1024) != 0 || Q4_MAX_SEQ < 4096 || Q4_MAX_SEQ > 1048576
+%error "Q4_MAX_SEQ must be a multiple of 1024 in 4096..1048576"
+%endif
+%else
+%ifdef Q4_MAX_SEQ
+%error "-DQ4_MAX_SEQ needs -DQSA_CTX (the dense KV cache holds 2048 positions)"
+%endif
 %define Q4_MAX_SEQ              2048
+%endif
 %define Q4_SSM_D_CONV           4
 %define Q4_SSM_D_STATE          128
 %define Q4_SSM_N_K_HEADS        16
@@ -90,8 +105,13 @@ struc Q4Layer
     .stride_gate_exp:       resq 1      ; +0xB8 bytes per expert slice
     .stride_up_exp:         resq 1      ; +0xC0 bytes per expert slice
     .stride_down_exp:       resq 1      ; +0xC8 bytes per expert slice
-    .state_idx:             resd 1      ; +0xD0 index into GDN (0..29) or KV (0..9) cache
-    .pad:                   resb 44     ; pad to 256 bytes
+    .state_idx:             resd 1      ; +0xD0 index into GDN (0..29) or KV/ctx (0..10) cache
+    .pad0:                  resd 1      ; +0xD4
+    ; QSA indexer (full-attention layers and blk.40 only; 0 on GDN layers)
+    .idx_qk:                resq 1      ; +0xD8 BF16 [640 x 2048]: index_q_proj rows 0..511, index_k_proj 512..639
+    .idx_q_norm:            resq 1      ; +0xE0 F32 [128]
+    .idx_k_norm:            resq 1      ; +0xE8 F32 [128]
+    .pad:                   resb 16     ; pad to 256 bytes
 endstruc
 
 ; --- Speculative MTP Configuration (override with -DMTP_K=3|4|5) ---
@@ -107,8 +127,11 @@ endstruc
 %define ST_GDN_STATE        0x00000000  ; +0x0000000: 30 * 32 * 128 * 128 * 4 = 60 MiB
 %define ST_GDN_CONV         0x03C00000  ; +0x3C00000: 30 * 3 * 8192 * 4       = 2.88 MiB
 %define ST_PLE_CONV         0x03F00000  ; +0x3F00000: 9 * 8192 * 4            = 288 KiB
+%ifndef QSA_CTX
 %define ST_KV_K             0x1C000000  ; 11 * 2048 * 2 * 256 * 4 = 44 MiB (10 trunk + 1 MTP)
 %define ST_KV_V             0x1EC00000  ; 11 * 2048 * 2 * 256 * 4 = 44 MiB
+%endif
+; -DQSA_CTX: K/V live in the context store g_ctx (qwen4_ctx.inc); 0x1C000000..0x22000000 holds the QSA scratch.
 
 ; Activation scratch buffers (starting at +0x22000000, sized for up to B=6 batch!)
 %define ACT_RES_HC          0x22000000  ; float[6 * 8192]   (192 KiB)
@@ -231,7 +254,19 @@ endstruc
 %define KSLOT_GQA_GATE_FAST     0x58000     ; 4 KiB (VGPR-resident b128 GQA + sigmoid gate, 0 B LDS, 36 VGPRs)
 %define KSLOT_GEMV_Q8_B4_K256   0x59000     ; 4 KiB (4-row/Wave32 b128 Q8_0 B=4, K=256 hc_up, 0 B LDS)
 %define KSLOT_GEMV_Q8_B4_K8192  0x5A000     ; 4 KiB (8-wave b128 zero-K-loop Q8_0 B=4, K=8192 hc_dn, 128 B LDS)
+; QSA long-context kernels (-DQSA_CTX; gfx1151 LLVM asm, kernels/gfx1151/qwen4ctx), 8 KiB slots
+%define KSLOT_QSA_QK_ROPE       0x60000
+%define KSLOT_QSA_IPREP         0x62000
+%define KSLOT_QSA_SCORE         0x64000
+%define KSLOT_QSA_TOPK          0x66000
+%define KSLOT_QSA_ATTN          0x68000
+%define KSLOT_QSA_COMBINE       0x6A000
+%define KSLOT_QSA_SLOT_SIZE     0x2000
+%ifdef QSA_CTX
+%define KSLOT_CODE_SIZE         0x6C000     ; 432 KiB code arena
+%else
 %define KSLOT_CODE_SIZE         0x60000     ; 384 KiB code arena
+%endif
 %define KSLOT_KERNARG           0x4B000
 %define KSLOT_KERNARG_BASE  0x50000     ; 5632 * 128B = 704 KiB kernarg ring for B=6 async AQL
 %define KSLOT_KERNARG_STRIDE 128

@@ -1,0 +1,26 @@
+# Plasm Qwen4 35B-A3B (UD-Q4_K_M, MTP=3) on gfx1151: persistent serve engine + OpenAI-compatible front.
+# Example layout: the repository in /opt/plasm/src, the model in /opt/plasm/models/qwen4-35b-a3b/, llama.cpp's
+# src/unicode-data.cpp (v1.1.1) in /opt/plasm. Edit the paths to yours. Build the engine first:
+#   WORK=/opt/plasm/build SERVE=1 PF=1 PF_C=512 MAX_SEQ=<ctx> /opt/plasm/src/shim/engines/build_qwen4.sh
+# It holds /tmp/qwen4-gpu.lock while it runs, so jobs that take the same lock (builds, GPU tests) wait for it.
+# A failed GPU queue start makes the engine exit 3; Restart=on-failure starts it again.
+[Unit]
+Description=Plasm Qwen4 35B-A3B (gfx1151 KFD shim, MTP=3), OpenAI API on 127.0.0.1:18563
+After=network.target
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/plasm
+Environment=PLASM_MODEL_DIR=/opt/plasm/models
+ExecStart=/usr/bin/flock /tmp/qwen4-gpu.lock /usr/bin/python3 -I /opt/plasm/src/shim/serve/plasm_openai.py \
+    --engine /opt/plasm/build/engine/qwen4/build/qwen4_kfd \
+    --gguf /opt/plasm/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+    --udata /opt/plasm/unicode-data.cpp \
+    --host 127.0.0.1 --port 18563 --model-id qwen4-35b-a3b-plasm
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
