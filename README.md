@@ -1,4 +1,6 @@
-# Plasm (`pl.asm`) — Phase-Locked ASM
+# Moved to: https://github.com/ROCm/plasm
+
+## Plasm (`pl.asm`) — Phase-Locked ASM
 
 **Self-Evolving Bare-Metal & `/dev/kfd` AI Inference Engine for AMD Silicon (RDNA4 `gfx1201` + Zen 5)**
 
